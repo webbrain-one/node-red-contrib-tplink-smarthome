@@ -19,6 +19,21 @@ module.exports = function(RED) {
     const node = this;
     node.deviceInstance = null;
     node.deviceConnected = false;
+    node.currentHost = deviceIP;
+
+    node.isValidIPAddress = function (value) {
+      return typeof value === 'string' && /^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$/.test(value);
+    };
+
+    node.getRequestedHost = function (msg) {
+      if (node.isValidIPAddress(msg.topic)) {
+        return msg.topic;
+      }
+      if (node.isValidIPAddress(msg.host)) {
+        return msg.host;
+      }
+      return null;
+    };
 
     if (deviceIP === null || deviceIP === '') {
       node.status({fill: 'red', shape: 'ring', text: 'not configured'});
@@ -27,10 +42,12 @@ module.exports = function(RED) {
 
     node.status({fill: 'grey', shape: 'dot', text: 'initializing…'});
 
-    node.connectClient = function () {
+    node.connectClient = function (requestedHost) {
+      const host = requestedHost || node.currentHost;
+      node.currentHost = host;
       const client = new Client();
       client.getDevice({
-        host: deviceIP
+        host: host
       })
       .then((device) => {
         node.deviceConnected = true;
@@ -113,7 +130,7 @@ module.exports = function(RED) {
       node.eventPolling = null;
     };
 
-    node.on('input', function(msg) {
+    node.handleInput = function (msg) {
       if (!node.isClientConnected()) {
         return node.handleConnectionError('not reachable');
       }
@@ -150,6 +167,28 @@ module.exports = function(RED) {
           context.set('action', '');
         }
       }
+    };
+
+    node.on('input', function (msg) {
+      const requestedHost = node.getRequestedHost(msg);
+      if (requestedHost && requestedHost !== node.currentHost) {
+        node.deviceInstance = null;
+        node.deviceConnected = false;
+        node.status({fill: 'grey', shape: 'dot', text: 'initializing…'});
+        node.connectClient(requestedHost)
+          .then(() => {
+            if (node.isClientConnected()) {
+              return node.handleInput(msg);
+            }
+            return node.handleConnectionError();
+          })
+          .catch(() => {
+            return node.handleConnectionError();
+          });
+        return;
+      }
+
+      return node.handleInput(msg);
     });
 
     node.checkAction = function (action) {
